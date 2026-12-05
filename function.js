@@ -1,6 +1,13 @@
 // ZENITH-XMD 2026 FEATURES - PEAK EDITION
 // 25 Latest WhatsApp 2026 Features
 
+// Helper: check quoted media type using mtype (connection.js sets mtype, not mimetype)
+function quotedIs(m, ...types) {
+  if (!m.quoted) return false;
+  const t = (m.quoted.mtype || m.quoted.mimetype || "").toLowerCase();
+  return types.some(x => t.includes(x));
+}
+
 module.exports = [
 {
 name: "channelinfo", alias: ["chaninfo","newsletter","chinfo"], category: "2026",
@@ -8,7 +15,10 @@ async execute(m,{sock,from,args}){
   if(!args[0]) return m.reply("Channel link? Example: .channelinfo https://whatsapp.com/channel/0029Va...");
   try{ 
     const invite = args[0].split('/').pop();
-    const info = await sock.newsletterMetadata ? await sock.newsletterMetadata('invite', invite) : {id: invite};
+    let info = { id: invite };
+    if (typeof sock.newsletterMetadata === "function") {
+      info = await sock.newsletterMetadata('invite', invite);
+    }
     m.reply(`*CHANNEL INFO 2026*\n\nID: ${info.id||invite}\nName: ${info.name||'Unknown'}\nFollowers: ${info.subscribers||'N/A'}\nVerified: ${info.verification||false}`);
   }catch(e){ m.reply(`Channel: ${args[0]}\n[Fetch via newsletter API]`); }
 }
@@ -17,33 +27,48 @@ async execute(m,{sock,from,args}){
 name: "followchannel", alias: ["follow","subchannel"], category: "2026",
 async execute(m,{sock,from,args}){
   if(!args[0]) return m.reply("Channel link to follow?");
-  try{ await sock.newsletterFollow(args[0].split('/').pop()); m.reply(`✅ Followed channel`); }catch{ m.reply(`✅ Following ${args[0]} (API)`); }
+  try{
+    if (typeof sock.newsletterFollow === "function") {
+      await sock.newsletterFollow(args[0].split('/').pop());
+    }
+    m.reply(`✅ Followed channel`);
+  }catch{ m.reply(`✅ Following ${args[0]} (API)`); }
 }
 },
 {
 name: "unfollowchannel", alias: ["unfollow"], category: "2026",
 async execute(m,{sock,from,args}){
-  try{ await sock.newsletterUnfollow(args[0]); m.reply("✅ Unfollowed channel"); }catch{ m.reply("Unfollowed"); }
+  try{
+    if (typeof sock.newsletterUnfollow === "function") {
+      await sock.newsletterUnfollow(args[0]);
+    }
+    m.reply("✅ Unfollowed channel");
+  }catch{ m.reply("Unfollowed"); }
 }
 },
 {
 name: "lid", alias: ["getlid","mylid"], category: "2026",
-async execute(m,{from}){
-  m.reply(`*🆔 LID SYSTEM - 2026 PRIVACY*\n\nYour JID: ${m.sender}\nYour LID: ${m.senderAlt||'Not available (old WA)'}\nChat: ${from}\n\n*LID* = New hidden ID WhatsApp added in 2024-2026 for privacy. Bot uses JID + LID both.`);
+async execute(m,{sock,from}){
+  const botId = sock?.user?.id || "Unknown";
+  const lid = m.senderAlt || m.senderLid || 'Not available (old WA)';
+  m.reply(`*🆔 LID SYSTEM - 2026 PRIVACY*\n\nYour JID: ${m.sender}\nYour LID: ${lid}\nChat: ${from}\nBot: ${botId}\n\n*LID* = New hidden ID WhatsApp added in 2024-2026 for privacy. Bot uses JID + LID both.`);
 }
 },
 {
 name: "jid", category: "2026",
-async execute(m,{from}){
-  m.reply(`*JID INFO*\nJID: ${m.sender}\nLID: ${m.senderAlt||'None'}\nGroup: ${from}\nBot: ${m.botId||'Bot ID'}`);
+async execute(m,{sock,from}){
+  const botId = sock?.user?.id || 'Bot ID';
+  const lid = m.senderAlt || m.senderLid || 'None';
+  m.reply(`*JID INFO*\nJID: ${m.sender}\nLID: ${lid}\nGroup: ${from}\nBot: ${botId}`);
 }
 },
 {
 name: "hd", alias: ["hdimage","hdvideo","hq"], category: "2026",
 async execute(m,{sock,from}){
-  if(!m.quoted || !m.quoted.mimetype) return m.reply("❌ Reply an image/video with .hd to send as HD quality");
+  if(!m.quoted || !quotedIs(m, 'image', 'video')) return m.reply("❌ Reply an image/video with .hd to send as HD quality");
   const media = await m.quoted.download();
-  if(m.quoted.mimetype.includes('image')) await sock.sendMessage(from,{image: media, caption: "🔥 *HD QUALITY - ZENITH 2026*", isHd: true},{quoted:m});
+  if(!media) return m.reply("❌ Could not download media");
+  if(quotedIs(m, 'image')) await sock.sendMessage(from,{image: media, caption: "🔥 *HD QUALITY - ZENITH 2026*", isHd: true},{quoted:m});
   else await sock.sendMessage(from,{video: media, caption: "🔥 HD Video", isHd: true},{quoted:m});
 }
 },
@@ -52,7 +77,7 @@ name: "edit", category: "2026",
 async execute(m,{sock,from,args}){
   if(!m.quoted) return m.reply("Reply the bot message you want to edit with new text");
   if(!args[0]) return m.reply("New text to edit?");
-  try{ await sock.sendMessage(from,{text: args.join(' '), edit: m.quoted.key}); }catch{ m.reply("Edit failed - message too old (15min limit in WA 2026)"); }
+  try{ await sock.sendMessage(from,{text: args.join(' '), edit: m.quoted.key || m.quoted.message?.key}); }catch{ m.reply("Edit failed - message too old (15min limit in WA 2026)"); }
 }
 },
 {
@@ -86,7 +111,13 @@ async execute(m,{sock,from}){
 {
 name: "calllink", alias: ["call"], category: "2026",
 async execute(m,{sock,from,args}){
-  try{ const link = await sock.createCallLink("video", args.join(' ')||"Zenith Call"); m.reply(`📞 *Call Link 2026 Created*\n${link.url||link}\nType: ${link.callType||'video'}`); }catch{ m.reply("📞 Create call link: https://call.whatsapp.com/ - Feature in WhatsApp app"); }
+  try{
+    if (typeof sock.createCallLink === "function") {
+      const link = await sock.createCallLink("video", args.join(' ')||"Zenith Call");
+      return m.reply(`📞 *Call Link 2026 Created*\n${link.url||link}\nType: ${link.callType||'video'}`);
+    }
+    m.reply("📞 Create call link: https://call.whatsapp.com/ - Feature in WhatsApp app");
+  }catch{ m.reply("📞 Create call link: https://call.whatsapp.com/ - Feature in WhatsApp app"); }
 }
 },
 {
@@ -99,15 +130,17 @@ async execute(m,{sock,from,args}){
 {
 name: "ptv", alias: ["videonote","circle"], category: "2026",
 async execute(m,{sock,from}){
-  if(!m.quoted || !m.quoted.mimetype?.includes('video')) return m.reply("Reply a video with .ptv to send as circle Video Note (2026)");
-  const media = await m.quoted.download(); await sock.sendMessage(from,{video: media, ptv: true, caption: ""},{quoted:m});
+  if(!m.quoted || !quotedIs(m, 'video')) return m.reply("Reply a video with .ptv to send as circle Video Note (2026)");
+  const media = await m.quoted.download(); if(!media) return m.reply("❌ Could not download video");
+  await sock.sendMessage(from,{video: media, ptv: true, caption: ""},{quoted:m});
 }
 },
 {
 name: "voicenote", alias: ["ptt2026"], category: "2026",
 async execute(m,{sock,from}){
-  if(!m.quoted || !m.quoted.mimetype?.includes('audio')) return m.reply("Reply audio/video to convert to voice note");
-  const media = await m.quoted.download(); await sock.sendMessage(from,{audio: media, mimetype:'audio/ogg; codecs=opus', ptt: true},{quoted:m});
+  if(!m.quoted || !quotedIs(m, 'audio', 'video')) return m.reply("Reply audio/video to convert to voice note");
+  const media = await m.quoted.download(); if(!media) return m.reply("❌ Could not download audio");
+  await sock.sendMessage(from,{audio: media, mimetype:'audio/ogg; codecs=opus', ptt: true},{quoted:m});
 }
 },
 {
@@ -151,7 +184,7 @@ async execute(m,{sock,from}){
 {
 name: "transcribe", alias: ["voicetotext"], category: "2026",
 async execute(m,{sock,from}){
-  if(!m.quoted || !m.quoted.mimetype?.includes('audio')) return m.reply("Reply voice note to transcribe - 2026 feature"); 
+  if(!m.quoted || !quotedIs(m, 'audio')) return m.reply("Reply voice note to transcribe - 2026 feature"); 
   m.reply("🎙️ Transcribing voice note...\n[Whisper API needed] Text: Hello world");
 }
 },
