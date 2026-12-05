@@ -1,166 +1,190 @@
+const { fancy } = require('../lib/fancy');
+const Reply = require('../lib/reply');
 const settings = require('../settings');
 
 function getDB() {
   global.db = global.db || {};
-  global.db.settings = global.db.settings || {
-    prefix: settings.prefix,
-    botName: settings.botName,
-    ownerName: settings.ownerName,
-    ownerNumber: settings.ownerNumber,
-    menuType: "image",
-    caption: "",
-    footer: `© ${settings.botName}`,
-    mode: "public",
-    autoread: false,
-    autostatus: false,
-    antical: true
-  };
+  global.db.settings = global.db.settings || {};
+  const s = global.db.settings;
+  if (s.prefix === undefined) s.prefix = settings.prefix;
+  if (s.botName === undefined) s.botName = settings.botName;
+  if (s.ownerName === undefined) s.ownerName = settings.ownerName;
+  if (s.ownerNumber === undefined) s.ownerNumber = settings.ownerNumber;
+  if (s.menuType === undefined) s.menuType = "image";
+  if (s.caption === undefined) s.caption = "";
+  if (s.footer === undefined) s.footer = `© ${settings.botName}`;
+  if (s.mode === undefined) s.mode = "public";
+  if (s.autoread === undefined) s.autoread = true;
+  if (s.autostatus === undefined) s.autostatus = true;
+  if (s.anticall === undefined) s.anticall = true;
   return global.db;
 }
 
-const isOwner = (m) => {
-  const ownerJid = settings.ownerNumber + '@s.whatsapp.net';
-  return m.isOwner || m.sender === ownerJid || global.db?.sudo?.includes(m.sender);
-};
+function save() {
+  try { if (typeof global.saveDB === 'function') global.saveDB(); } catch {}
+}
 
-function checkOwner(m){
-  if(!isOwner(m)){
-    m.reply(`*👑 Owner only*\n> Only ${settings.ownerName} can change settings`);
+function isOwner(m) {
+  // Real owner check - uses connection.js m.isOwner + session owner + sudo
+  if (m.isOwner) return true;
+  if (m.sessionOwner && m.sender.split('@')[0] === String(m.sessionOwner)) return true;
+  const ownerJid = settings.ownerNumber + '@s.whatsapp.net';
+  if (m.sender === ownerJid) return true;
+  if (global.db?.sudo?.includes(m.sender)) return true;
+  return false;
+}
+
+async function checkOwner(m, sock, from) {
+  if (!isOwner(m)) {
+    await Reply.react(sock, from, m, "❌");
+    await Reply.error(sock, from, m, `${fancy('Owner only.')}\n${fancy('Only')} ${settings.ownerName} ${fancy('can change settings.')}`);
     return false;
   }
   return true;
 }
 
+function header() {
+  return `╭━━━〘 ⚙️ ${fancy('SETTINGS')} 〙━━━\n│\n`;
+}
+function footer() {
+  return `\n│\n╰━━━━━━━━━━━━━━━━━━━━━\n> ✦ ${fancy(settings.botName)} • ${fancy('ECLIPSE PRIME')} ✦`;
+}
+
 module.exports = [
 {
-name: "setprefix", category: "settings", desc: "Change bot prefix",
-async execute(m,{args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Provide new prefix\nEx: .setprefix !\nEx: .setprefix .");
-  if(args[0].length > 2) return m.reply("❌ Prefix must be 1-2 characters only");
+name: "setprefix", category: "settings", desc: "Change bot prefix - real, saved",
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  if (!args[0]) {
+    await Reply.react(sock, from, m, "ℹ️");
+    return await Reply.info(sock, from, m, `${fancy('Provide new prefix.')}\n${fancy('Example')}: .setprefix !`);
+  }
+  if (args[0].length > 2) return await Reply.error(sock, from, m, fancy('Prefix must be 1-2 characters only.'));
+  await Reply.react(sock, from, m, "⚙️");
   const db = getDB();
   db.settings.prefix = args[0];
-  settings.prefix = args[0]; // apply instantly
-  m.reply(`✅ Prefix changed to [ ${args[0]} ]\n> Restart recommended for full effect`);
+  settings.prefix = args[0]; // apply instantly, no restart needed
+  save();
+  await Reply.text(sock, from, m, `${header()}│ ${fancy('Prefix changed to')}: [ ${args[0]} ]\n│ ${fancy('Applied instantly - no restart needed.')}${footer()}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
 name: "setbotname", category: "settings", desc: "Set bot name",
-async execute(m,{args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Bot name?\nEx: .setbotname ZENITH-XMD PEAK");
-  const db = getDB();
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Bot name?')}\n${fancy('Example')}: .setbotname ${fancy('ZENITH-XMD')}`);
   const name = args.join(' ');
-  if(name.length > 30) return m.reply("❌ Name too long (max 30)");
-  db.settings.botName = name;
-  settings.botName = name;
-  m.reply(`✅ Bot name set to *${name}*`);
+  if (name.length > 30) return await Reply.error(sock, from, m, fancy('Name too long - max 30 characters.'));
+  await Reply.react(sock, from, m, "⚙️");
+  getDB().settings.botName = name; settings.botName = name; save();
+  await Reply.success(sock, from, m, `${fancy('Bot name set to')}: ${name}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
 name: "setownername", category: "settings", desc: "Set owner name",
-async execute(m,{args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Owner name?\nEx: .setownername ADEX");
-  const db = getDB();
-  db.settings.ownerName = args.join(' ');
-  m.reply(`✅ Owner name set to *${args.join(' ')}*`);
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Owner name?')}\n${fancy('Example')}: .setownername Simon`);
+  const name = args.join(' ');
+  await Reply.react(sock, from, m, "⚙️");
+  getDB().settings.ownerName = name; settings.ownerName = name; save();
+  await Reply.success(sock, from, m, `${fancy('Owner name set to')}: ${name}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
 name: "setowner", category: "settings", desc: "Set owner number",
-async execute(m,{args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Number?\nEx: .setowner 2349050604888");
-  const num = args[0].replace(/[^0-9]/g,'');
-  if(num.length < 10) return m.reply("❌ Invalid number");
-  const db = getDB();
-  db.settings.ownerNumber = num;
-  settings.ownerNumber = num;
-  m.reply(`✅ Owner number set to *${num}*`);
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Number?')}\n${fancy('Example')}: .setowner 2349050604888`);
+  const num = args[0].replace(/[^0-9]/g, '');
+  if (num.length < 10) return await Reply.error(sock, from, m, fancy('Invalid number.'));
+  await Reply.react(sock, from, m, "⚙️");
+  getDB().settings.ownerNumber = num; settings.ownerNumber = num; save();
+  await Reply.success(sock, from, m, `${fancy('Owner number set to')}: ${num}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "setmenu", category: "settings", desc: "Set menu type",
-async execute(m,{args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Menu type?\nOptions: default, image, video, document, buttons\nEx: .setmenu image");
-  const allowed = ["default","image","video","document","buttons","list"];
-  if(!allowed.includes(args[0].toLowerCase())) return m.reply(`❌ Invalid type\nAllowed: ${allowed.join(', ')}`);
-  getDB().settings.menuType = args[0].toLowerCase();
-  m.reply(`✅ Menu type set to *${args[0]}*`);
+name: "setmenu", category: "settings", desc: "Set menu type - image or text only",
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  const allowed = ["image", "text"];
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Menu type?')}\n${fancy('Options')}: ${allowed.join(', ')}\n${fancy('Example')}: .setmenu image`);
+  if (!allowed.includes(args[0].toLowerCase())) return await Reply.error(sock, from, m, `${fancy('Invalid type.')}\n${fancy('Allowed')}: ${allowed.join(', ')}`);
+  getDB().settings.menuType = args[0].toLowerCase(); save();
+  await Reply.react(sock, from, m, "✅");
+  await Reply.success(sock, from, m, `${fancy('Menu type set to')}: ${args[0].toLowerCase()}`);
 }
 },
 {
 name: "setcaption", category: "settings", desc: "Set menu caption",
-async execute(m,{args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Caption text?\nEx: .setcaption Powered by ZENITH");
-  getDB().settings.caption = args.join(' ');
-  m.reply(`✅ Caption set to:\n${args.join(' ')}`);
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Caption text?')}`);
+  getDB().settings.caption = args.join(' '); save();
+  await Reply.react(sock, from, m, "✅");
+  await Reply.success(sock, from, m, `${fancy('Caption set to')}:\n${args.join(' ')}`);
 }
 },
 {
 name: "setfooter", category: "settings", desc: "Set footer",
-async execute(m,{args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Footer text?\nEx: .setfooter © 2026 ZENITH");
-  getDB().settings.footer = args.join(' ');
-  m.reply(`✅ Footer set to:\n${args.join(' ')}`);
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Footer text?')}`);
+  getDB().settings.footer = args.join(' '); save();
+  await Reply.react(sock, from, m, "✅");
+  await Reply.success(sock, from, m, `${fancy('Footer set to')}:\n${args.join(' ')}`);
 }
 },
 {
-name: "setpp", alias: ["setbotpp","setppbot"], category: "settings", desc: "Set bot profile pic",
-async execute(m,{sock}){
-  if(!checkOwner(m)) return;
-  if(!m.quoted || !m.quoted.mimetype?.includes('image')) return m.reply("Reply an image to set bot PP");
-  try{
+name: "setpp", alias: ["setbotpp", "setppbot"], category: "settings", desc: "Set bot profile pic - reply to an image",
+async execute(m, { sock, from }) {
+  if (!await checkOwner(m, sock, from)) return;
+  // Fixed: connection.js quoted has mtype, not mimetype
+  if (!m.quoted || m.quoted.mtype !== 'imageMessage') {
+    await Reply.react(sock, from, m, "❌");
+    return await Reply.error(sock, from, m, `${fancy('Reply to an image to set bot profile picture.')}\n${fancy('Example')}: ${fancy('Reply image with')} .setpp`);
+  }
+  await Reply.react(sock, from, m, "🖼️");
+  try {
     const media = await m.quoted.download();
+    if (!media) return await Reply.error(sock, from, m, fancy('Failed to download image. Try again.'));
     await sock.updateProfilePicture(sock.user.id, media);
-    m.reply("✅ Bot PP updated successfully");
-  }catch(e){
-    m.reply(`❌ Failed: ${e.message}`);
+    await Reply.success(sock, from, m, fancy('Bot profile picture updated.'));
+    await Reply.react(sock, from, m, "✅");
+  } catch (e) {
+    await Reply.react(sock, from, m, "❌");
+    await Reply.error(sock, from, m, `${fancy('Failed to update profile picture')}: ${e.message}`);
   }
 }
 },
 {
 name: "setbio", alias: ["setbotbio"], category: "settings", desc: "Set bot bio",
-async execute(m,{sock,args}){
-  if(!checkOwner(m)) return;
-  if(!args[0]) return m.reply("Bio text?\nEx: .setbio ZENITH-XMD PEAK - Best MD");
+async execute(m, { sock, from, args }) {
+  if (!await checkOwner(m, sock, from)) return;
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Bio text?')}\n${fancy('Example')}: .setbio ${fancy('ZENITH-XMD - Best MD')}`);
   const bio = args.join(' ');
-  if(bio.length > 150) return m.reply("❌ Bio too long (max 150)");
-  try{
+  if (bio.length > 139) return await Reply.error(sock, from, m, fancy('Bio too long - max 139 characters. WhatsApp limit.'));
+  await Reply.react(sock, from, m, "📝");
+  try {
     await sock.updateProfileStatus(bio);
-    m.reply(`✅ Bio set to:\n${bio}`);
-  }catch(e){ m.reply("❌ Failed to set bio"); }
+    await Reply.success(sock, from, m, `${fancy('Bio set to')}:\n${bio}`);
+    await Reply.react(sock, from, m, "✅");
+  } catch { await Reply.error(sock, from, m, fancy('Failed to set bio.')); }
 }
 },
 {
-name: "settings", alias: ["set","setting","showsettings"], category: "settings", desc: "Show all settings",
-async execute(m,{sock,from}){
+name: "settings", alias: ["set", "setting", "showsettings"], category: "settings", desc: "Show all real settings",
+async execute(m, { sock, from }) {
+  await Reply.react(sock, from, m, "⚙️");
   const db = getDB().settings;
-  const txt = `*╭─〘 ⚙️ ZENITH-XMD SETTINGS 〙─*
-│
-│ • Prefix: [ ${db.prefix||settings.prefix} ]
-│ • Bot Name: ${db.botName||settings.botName}
-│ • Owner Name: ${db.ownerName||settings.ownerName}
-│ • Owner No: ${db.ownerNumber||settings.ownerNumber}
-│ • Menu Type: ${db.menuType||"image"}
-│ • Mode: ${db.mode||"public"}
-│ • Caption: ${db.caption||"Not set"}
-│ • Footer: ${db.footer||"Not set"}
-│
-│ *AUTO SETTINGS*
-│ • AutoRead: ${db.autoread ? 'ON ✅' : 'OFF ❌'}
-│ • AutoStatus: ${db.autostatus ? 'ON ✅' : 'OFF ❌'}
-│ • AntiCall: ${db.antical ? 'ON ✅' : 'OFF ❌'}
-│
-╰─━━━━━━━━━━━━━━━
-> Use .setprefix .setbotname .setowner etc
-> Owner only commands`;
-
-  await sock.sendMessage(from,{text:txt},{quoted:m});
+  const onOff = (v) => v ? `${fancy('Enabled')} ✅` : `${fancy('Disabled')} ❌`;
+  const txt = `${header()}│ ${fancy('Prefix')}: [ ${db.prefix} ]\n│ ${fancy('Bot Name')}: ${db.botName}\n│ ${fancy('Owner Name')}: ${db.ownerName}\n│ ${fancy('Owner No')}: ${db.ownerNumber}\n│ ${fancy('Menu Type')}: ${db.menuType}\n│ ${fancy('Mode')}: ${fancy(db.mode)}\n│ ${fancy('Caption')}: ${db.caption || fancy('Not set')}\n│ ${fancy('Footer')}: ${db.footer || fancy('Not set')}\n│\n│ ${fancy('AUTO SETTINGS')}\n│ ${fancy('Auto Read')}: ${onOff(db.autoread)}\n│ ${fancy('Auto Status')}: ${onOff(db.autostatus)}\n│ ${fancy('Anti Call')}: ${onOff(db.anticall)}${footer()}`;
+  await Reply.text(sock, from, m, txt);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 ];
