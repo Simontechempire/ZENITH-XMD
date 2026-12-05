@@ -46,5 +46,32 @@
   "goodbye_groups": {},
   "antibot_groups": {},
   "antiviewonce_groups": {},
-  "antidelete_groups": {}
+  "antidelete_groups": {},
+  "sessions": {
+    "2348071569915": {
+      "owner": "2348071569915",
+      "isMainOwner": true,
+      "settings": {
+        "prefix": ".",
+        "mode": "public",
+        "autostatus": false,
+        "autoread": false,
+        "autovv": false,
+        "autolike": false,
+        "autoreact": false,
+        "autotyping": false,
+        "autorecording": false,
+        "autopresence": false,
+        "autoreply": false,
+        "autoai": false,
+        "anticall": true
+      },
+      "groups": {},
+      "users": {},
+      "banned": [],
+      "warnings": {},
+      "economy": {},
+      "createdAt": "2026-01-01T00:00:00.000Z"
+    }
+  }
 }
