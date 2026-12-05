@@ -24,7 +24,6 @@ try { config = require('./settings'); } catch {
 global.config = config;
 global.plugins = new Map();
 
-// ===== REAL DB - Persistent, not memory only =====
 const DB_PATH = path.join(__dirname, 'database.json');
 try {
   if (fs.existsSync(DB_PATH)) {
@@ -37,14 +36,12 @@ try {
   global.db = { groups: {}, settings: {}, warnings: {}, spam: {} };
 }
 
-// This is what makes Anti ON/OFF real and persistent
 global.saveDB = () => {
   try { fs.writeFileSync(DB_PATH, JSON.stringify(global.db, null, 2)); } catch (e) {
     console.log(chalk.red('Save DB failed:'), e.message);
   }
 };
 
-// ===== REAL PLUGIN COUNT - No guessing 365 =====
 function countPlugins() {
   try {
     const pluginDir = path.join(__dirname, 'plugins');
@@ -64,7 +61,6 @@ function countPlugins() {
 const REAL_CMD_COUNT = countPlugins();
 global.cmdCount = REAL_CMD_COUNT;
 
-// ===== Session Discovery =====
 function cleanNum(n) {
   if (!n) return "";
   return String(n).split(":")[0].split("@")[0].replace(/[^0-9]/g, "");
@@ -84,8 +80,8 @@ function getSessionNumbers() {
     }
   } catch {}
 
-  const fallback = cleanNum(process.env.PHONE_NUMBER || process.env.PAIR_NUMBER || config.ownerNumber);
-  return fallback ? [fallback] : [];
+  // FIXED: No fallback to ownerNumber. Owner is NOT a session.
+  return [];
 }
 
 const SESSION_NUMBERS = getSessionNumbers();
@@ -101,7 +97,6 @@ console.log(chalk.green(`🚀 Starting ${config.botName}...`));
 console.log(chalk.yellow(`📱 Sessions to start: ${SESSION_NUMBERS.length} - ${SESSION_NUMBERS.join(", ") || "none"}`));
 console.log(chalk.yellow(`🌐 Port: ${config.PORT}`));
 
-// ===== Start one connection per session - retry only failed one =====
 async function startOneSession(num) {
   const sessionFolder = typeof config.getSessionFolderFor === "function"
     ? config.getSessionFolderFor(num)
@@ -118,15 +113,15 @@ async function startOneSession(num) {
     });
   } catch (err) {
     console.error(chalk.red(`❌ Failed to start session ${num}:`), err.message);
-    // Retry ONLY this session, not all sessions
     setTimeout(() => startOneSession(num), 3000);
   }
 }
 
 async function startAllSessions() {
   if (SESSION_NUMBERS.length === 0) {
-    console.log(chalk.yellow(`⚠️ No session numbers found. Starting default session...`));
-    return startOneSession(config.ownerNumber);
+    // FIXED: Do NOT start ownerNumber as session
+    console.log(chalk.yellow(`⚠️ No session numbers found. Set PHONE_NUMBERS=234...,234... Waiting...`));
+    return;
   }
   for (const num of SESSION_NUMBERS) {
     await startOneSession(num);
@@ -138,7 +133,6 @@ startAllSessions().catch(err => {
   setTimeout(() => startAllSessions(), 3000);
 });
 
-// Auto-save DB every 30s as backup - so Anti settings survive crash
 setInterval(() => { try { global.saveDB(); } catch {} }, 30000);
 
 process.on('uncaughtException', (e) => console.log(chalk.red('Uncaught:'), e.message));
