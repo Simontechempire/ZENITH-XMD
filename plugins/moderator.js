@@ -1,381 +1,350 @@
+const { fancy } = require('../lib/fancy');
+const Reply = require('../lib/reply');
 const settings = require('../settings');
 
 function getDB() {
   global.db = global.db || {};
   global.db.groups = global.db.groups || {};
   global.db.banned = global.db.banned || [];
+  // SAME structure as anti.js - warnings[target][group] - no conflict
   global.db.warnings = global.db.warnings || {};
   return global.db;
 }
+function save() { try { if (typeof global.saveDB === 'function') global.saveDB(); } catch {} }
 
-function setGroupSetting(jid,key,val){
-  global.db.groups = global.db.groups || {}; 
-  global.db.groups[jid] = global.db.groups[jid] || {};
-  global.db.groups[jid][key]=val;
-}
-
-const isAdmin = async (sock, from, sender) => {
+async function isAdmin(sock, from, sender) {
   try {
     const metadata = await sock.groupMetadata(from);
-    const participant = metadata.participants.find(p => p.id === sender);
-    return participant && (participant.admin === 'admin' || participant.admin === 'superadmin');
+    const p = metadata.participants.find(x => x.id === sender);
+    return p && (p.admin === 'admin' || p.admin === 'superadmin');
   } catch { return false; }
-};
-
-function checkAdminMsg(m){
-  return m.reply(`*⛔ Only group admin are authorised to use this commands*`);
+}
+async function isBotAdmin(sock, from) {
+  try {
+    const metadata = await sock.groupMetadata(from);
+    const botId = sock.user.id.split(':')[0] + '@s.whatsapp.net';
+    const p = metadata.participants.find(x => x.id === botId || x.id === sock.user.id);
+    return p && (p.admin === 'admin' || p.admin === 'superadmin');
+  } catch { return false; }
+}
+async function checkAdmin(m, sock, from, sender) {
+  if (!m.isGroup) { await Reply.error(sock, from, m, fancy('Group only.')); return false; }
+  if (!await isAdmin(sock, from, sender)) {
+    await Reply.react(sock, from, m, "❌");
+    await Reply.error(sock, from, m, fancy('Only group admin can use this command.'));
+    return false;
+  }
+  if (!await isBotAdmin(sock, from)) {
+    await Reply.error(sock, from, m, fancy('Bot must be admin to do this.'));
+    return false;
+  }
+  return true;
+}
+function getTarget(m) { return m.mentionedJid?.[0] || m.quoted?.sender || null; }
+function getWarnCount(target, from) { return getDB().warnings[target]?.[from] || 0; }
+function setWarnCount(target, from, n) {
+  const db = getDB(); db.warnings[target] = db.warnings[target] || {}; db.warnings[target][from] = n; save();
 }
 
 module.exports = [
-
-// 1-10 KICK/BAN
 {
-name: "kick", alias: ["remove"], category: "moderator", async execute(m,{sock,from,sender}){
-  if(!m.isGroup) return m.reply("Group only");
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0] || (m.quoted ? m.quoted.sender : null);
-  if(!target) return m.reply("Tag or reply user to kick\nEx: .kick @user");
-  await sock.groupParticipantsUpdate(from,[target],"remove");
-  await sock.sendMessage(from,{text:`✅ @${target.split('@')[0]} kicked`, mentions:[target]},{quoted:m});
+name: "kick", alias: ["remove"], category: "moderator", desc: "Kick user from group",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  const target = getTarget(m);
+  if (!target) return await Reply.info(sock, from, m, `${fancy('Tag or reply to a user to kick.')}\n${fancy('Example')}: .kick @user`);
+  if (target === m.sender) return await Reply.error(sock, from, m, fancy('You cannot kick yourself.'));
+  await Reply.react(sock, from, m, "👢");
+  try {
+    await sock.groupParticipantsUpdate(from, [target], "remove");
+    await Reply.success(sock, from, m, `👢 @${target.split('@')[0]} ${fancy('kicked from group.')}`);
+  } catch { await Reply.error(sock, from, m, fancy('Failed to kick user.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "add", category: "moderator", async execute(m,{sock,from,sender,args}){
-  if(!m.isGroup) return m.reply("Group only");
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  if(!args[0]) return m.reply("Provide number: .add 234...");
-  const jid = args[0].replace(/[^0-9]/g,'')+'@s.whatsapp.net';
-  await sock.groupParticipantsUpdate(from,[jid],"add");
-  m.reply(`✅ Added ${args[0]}`);
+name: "add", category: "moderator", desc: "Add user to group",
+async execute(m, { sock, from, sender, args }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  if (!args[0]) return await Reply.info(sock, from, m, `${fancy('Provide number:')} .add 234...`);
+  const num = args[0].replace(/[^0-9]/g, '');
+  if (num.length < 10) return await Reply.error(sock, from, m, fancy('Invalid number.'));
+  const jid = num + '@s.whatsapp.net';
+  await Reply.react(sock, from, m, "➕");
+  try { await sock.groupParticipantsUpdate(from, [jid], "add"); await Reply.success(sock, from, m, `${fancy('Added')} ${num}`); } catch { await Reply.error(sock, from, m, fancy('Failed to add user. They may have privacy settings or be already in group.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "ban", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0] || m.quoted?.sender;
-  if(!target) return m.reply("Tag user");
-  const db = getDB(); 
-  if(!db.banned.includes(target)) db.banned.push(target);
-  m.reply(`✅ Banned @${target.split('@')[0]}`, {mentions:[target]});
-}
-},
-{
-name: "unban", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0]; if(!target) return m.reply("Tag user to unban");
-  const db = getDB(); db.banned = db.banned.filter(u=>u!==target); 
-  m.reply("✅ Unbanned");
-}
-},
-{
-name: "kickall", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!m.isGroup) return m.reply("Group only");
+name: "kickall", category: "moderator", desc: "Kick all non-admins - group owner only",
+async execute(m, { sock, from, sender }) {
+  if (!m.isGroup) return await Reply.error(sock, from, m, fancy('Group only.'));
   const metadata = await sock.groupMetadata(from);
-  if(metadata.participants.find(p=>p.id===sender)?.admin !== 'superadmin') return m.reply("*👑 Only group owner can use kickall*");
-  for(let p of metadata.participants){ if(!p.admin) await sock.groupParticipantsUpdate(from,[p.id],"remove"); }
-  m.reply("✅ All non-admins kicked");
+  const me = metadata.participants.find(p => p.id === sender);
+  if (me?.admin !== 'superadmin' && sender.split('@')[0] !== settings.ownerNumber) {
+    await Reply.react(sock, from, m, "❌");
+    return await Reply.error(sock, from, m, fancy('Only group owner can use kickall.'));
+  }
+  if (!await isBotAdmin(sock, from)) return await Reply.error(sock, from, m, fancy('Bot must be admin to do this.'));
+  await Reply.react(sock, from, m, "⚠️");
+  await Reply.info(sock, from, m, fancy('Kicking all non-admins...'));
+  let kicked = 0;
+  const botId = sock.user.id.split(':')[0] + '@s.whatsapp.net';
+  for (const p of metadata.participants) {
+    if (p.admin) continue;
+    if (p.id === botId || p.id === sock.user.id) continue;
+    if (p.id.split('@')[0] === settings.ownerNumber) continue;
+    try { await sock.groupParticipantsUpdate(from, [p.id], "remove"); kicked++; await new Promise(r => setTimeout(r, 500)); } catch {}
+  }
+  await Reply.success(sock, from, m, `${fancy('Kicked')} ${kicked} ${fancy('members.')}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "remove2", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0]; if(!target) return m.reply("Tag user");
-  await sock.groupParticipantsUpdate(from,[target],"remove"); m.reply("✅ Removed");
+name: "promote", category: "moderator", desc: "Promote user to admin",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  const target = getTarget(m);
+  if (!target) return await Reply.info(sock, from, m, `${fancy('Tag or reply to a user to promote.')}`);
+  try { await sock.groupParticipantsUpdate(from, [target], "promote"); await Reply.success(sock, from, m, `✅ @${target.split('@')[0]} ${fancy('promoted to admin.')}`); } catch { await Reply.error(sock, from, m, fancy('Failed to promote user.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "out", category: "moderator", async execute(m,{sock,from,sender,args}){ 
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const target = args[0] ? args[0].replace(/[^0-9]/g,'')+'@s.whatsapp.net' : m.mentionedJid[0];
-  if(!target) return m.reply("Tag user");
-  await sock.groupParticipantsUpdate(from,[target],"remove"); 
+name: "demote", category: "moderator", desc: "Demote admin",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  const target = getTarget(m);
+  if (!target) return await Reply.info(sock, from, m, `${fancy('Tag or reply to a user to demote.')}`);
+  try { await sock.groupParticipantsUpdate(from, [target], "demote"); await Reply.success(sock, from, m, `✅ @${target.split('@')[0]} ${fancy('demoted.')}`); } catch { await Reply.error(sock, from, m, fancy('Failed to demote user.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "leave", alias: ["exitgc"], category: "moderator", async execute(m,{sock,from}){ await sock.groupLeave(from); }
-},
-{
-name: "disappear", alias: ["dismode"], category: "moderator", async execute(m,{sock,from,args,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const timer = parseInt(args[0])||0; 
-  await sock.groupToggleEphemeral(from, timer);
-  m.reply(`✅ Disappearing set to ${timer}s`);
-}
-},
-{
-name: "ephemeral", category: "moderator", async execute(m,{sock,from,args,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const timer = parseInt(args[0])||0; 
-  await sock.groupToggleEphemeral(from, timer); 
-  m.reply(`✅ Ephemeral ${timer}s`);
-}
-},
-
-// 11-20 PROMOTE/DEMOTE
-{
-name: "promote", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0] || m.quoted?.sender; if(!target) return m.reply("Tag or reply user");
-  await sock.groupParticipantsUpdate(from,[target],"promote"); 
-  m.reply(`✅ Promoted @${target.split('@')[0]}`, {mentions:[target]});
-}
-},
-{
-name: "demote", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0] || m.quoted?.sender; if(!target) return m.reply("Tag user");
-  await sock.groupParticipantsUpdate(from,[target],"demote"); 
-  m.reply(`✅ Demoted @${target.split('@')[0]}`, {mentions:[target]});
-}
-},
-{
-name: "promoteall", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
+name: "promoteall", category: "moderator", desc: "Promote all members",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
   const metadata = await sock.groupMetadata(from);
-  const nonAdmins = metadata.participants.filter(p=>!p.admin).map(p=>p.id);
-  if(nonAdmins.length===0) return m.reply("All are already admins");
-  await sock.groupParticipantsUpdate(from,nonAdmins,"promote"); 
-  m.reply(`✅ All ${nonAdmins.length} promoted`);
+  const nonAdmins = metadata.participants.filter(p => !p.admin).map(p => p.id);
+  if (!nonAdmins.length) return await Reply.info(sock, from, m, fancy('All members are already admins.'));
+  try { await sock.groupParticipantsUpdate(from, nonAdmins, "promote"); await Reply.success(sock, from, m, `${fancy('Promoted')} ${nonAdmins.length} ${fancy('members.')}`); } catch { await Reply.error(sock, from, m, fancy('Failed to promote all.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "demoteall", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
+name: "demoteall", category: "moderator", desc: "Demote all admins except group owner",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
   const metadata = await sock.groupMetadata(from);
-  const admins = metadata.participants.filter(p=>p.admin==='admin').map(p=>p.id);
-  await sock.groupParticipantsUpdate(from,admins,"demote"); 
-  m.reply(`✅ ${admins.length} demoted`);
+  const admins = metadata.participants.filter(p => p.admin === 'admin').map(p => p.id);
+  if (!admins.length) return await Reply.info(sock, from, m, fancy('No admins to demote.'));
+  try { await sock.groupParticipantsUpdate(from, admins, "demote"); await Reply.success(sock, from, m, `${fancy('Demoted')} ${admins.length} ${fancy('admins.')}`); } catch { await Reply.error(sock, from, m, fancy('Failed to demote all.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "admin", alias: ["admins"], category: "moderator", async execute(m,{sock,from}){
+name: "admins", alias: ["admin", "staff", "modlist"], category: "moderator", desc: "List group admins - real",
+async execute(m, { sock, from }) {
+  if (!m.isGroup) return await Reply.error(sock, from, m, fancy('Group only.'));
+  await Reply.react(sock, from, m, "👑");
   const metadata = await sock.groupMetadata(from);
-  const admins = metadata.participants.filter(p=>p.admin).map(p=>`• @${p.id.split('@')[0]}`).join('\n');
-  await sock.sendMessage(from,{text:`*╭─〘 ADMINS (${metadata.participants.filter(p=>p.admin).length}) 〙─*\n│\n${admins}\n│\n╰─`, mentions:metadata.participants.filter(p=>p.admin).map(p=>p.id)},{quoted:m});
+  const admins = metadata.participants.filter(p => p.admin);
+  const list = admins.map((p, i) => `${i + 1}. @${p.id.split('@')[0]} (${p.admin === 'superadmin' ? fancy('Owner') : fancy('Admin')})`).join('\n');
+  await Reply.text(sock, from, m, `👑 ${fancy('ADMINS')} (${admins.length})\n\n${list || fancy('No admins.')}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "staff", category: "moderator", async execute(m,{sock,from}){
-  const metadata = await sock.groupMetadata(from);
-  await sock.sendMessage(from,{text:`Staff: ${metadata.participants.filter(p=>p.admin).length} admins`},{quoted:m});
+name: "warn", category: "moderator", desc: "Warn user - same system as Anti",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  const target = getTarget(m);
+  if (!target) return await Reply.info(sock, from, m, `${fancy('Tag or reply to a user to warn.')}`);
+  const limit = getDB().settings?.warnLimit || 3;
+  const count = getWarnCount(target, from) + 1;
+  setWarnCount(target, from, count);
+  await Reply.text(sock, from, m, `⚠️ ${fancy('Warned')} @${target.split('@')[0]} [${count}/${limit}]`);
+  await Reply.react(sock, from, m, "⚠️");
+  if (count >= limit) {
+    try { await sock.groupParticipantsUpdate(from, [target], "remove"); } catch {}
+    setWarnCount(target, from, 0);
+    await Reply.text(sock, from, m, `👢 @${target.split('@')[0]} ${fancy('removed after reaching warn limit.')}`);
+  }
 }
 },
 {
-name: "modlist", category: "moderator", async execute(m,{sock,from}){
-  const metadata = await sock.groupMetadata(from);
-  const list = metadata.participants.filter(p=>p.admin).map((p,i)=>`${i+1}. @${p.id.split('@')[0]}`).join('\n');
-  await sock.sendMessage(from,{text:`*MOD LIST*\n\n${list}`, mentions:metadata.participants.filter(p=>p.admin).map(p=>p.id)},{quoted:m});
+name: "unwarn", category: "moderator", desc: "Remove one warning",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  const target = getTarget(m);
+  if (!target) return await Reply.info(sock, from, m, `${fancy('Tag or reply to a user to unwarn.')}`);
+  const count = Math.max(0, getWarnCount(target, from) - 1);
+  setWarnCount(target, from, count);
+  await Reply.success(sock, from, m, `${fancy('Unwarned')} @${target.split('@')[0]} - ${fancy('now')} ${count}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "mod", category: "moderator", async execute(m,{sock,from}){ m.reply("✅ Mod mode active"); }
-},
-{
-name: "owner", category: "moderator", async execute(m,{sock,from}){
-  const ownerJid = settings.ownerNumber+'@s.whatsapp.net';
-  await sock.sendMessage(from,{text:`👑 Owner: @${settings.ownerNumber}`, mentions:[ownerJid]},{quoted:m});
-}
-},
-
-// 21-30 WARN
-{
-name: "warn", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0] || m.quoted?.sender; if(!target) return m.reply("Tag user");
-  const db = getDB(); db.warnings[target] = (db.warnings[target]||0)+1;
-  const count = db.warnings[target];
-  await sock.sendMessage(from,{text:`⚠️ Warned @${target.split('@')[0]} [${count}/3]`, mentions:[target]},{quoted:m});
-  if(count>=3){ await sock.groupParticipantsUpdate(from,[target],"remove"); db.warnings[target]=0; await sock.sendMessage(from,{text:`@user removed after 3 warns`, mentions:[target]}); }
+name: "warnings", alias: ["warns"], category: "moderator", desc: "Show warnings for a user",
+async execute(m, { sock, from }) {
+  if (!m.isGroup) return await Reply.error(sock, from, m, fancy('Group only.'));
+  const target = getTarget(m) || m.sender;
+  const count = getWarnCount(target, from);
+  const limit = getDB().settings?.warnLimit || 3;
+  await Reply.text(sock, from, m, `⚠️ ${fancy('Warnings for')} @${target.split('@')[0]}: ${count}/${limit}`);
+  await Reply.react(sock, from, m, "⚠️");
 }
 },
 {
-name: "unwarn", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0] || m.quoted?.sender; if(!target) return m.reply("Tag user");
-  const db = getDB(); db.warnings[target] = Math.max(0,(db.warnings[target]||0)-1); 
-  m.reply(`✅ Unwarned @${target.split('@')[0]} - now ${db.warnings[target]}`, {mentions:[target]});
-}
-},
-{
-name: "warnings", alias: ["warns"], category: "moderator", async execute(m,{sock,from}){
-  let target = m.mentionedJid[0] || m.quoted?.sender || m.sender; 
+name: "warnlist", category: "moderator", desc: "List all warnings in this group",
+async execute(m, { sock, from }) {
+  if (!m.isGroup) return await Reply.error(sock, from, m, fancy('Group only.'));
   const db = getDB();
-  m.reply(`⚠️ Warnings for @${target.split('@')[0]}: ${db.warnings?.[target]||0}`, {mentions:[target]});
+  const list = Object.entries(db.warnings || {}).filter(([, gd]) => gd[from] > 0).map(([id, gd]) => `• @${id.split('@')[0]}: ${gd[from]} ${fancy('warns')}`).join('\n') || fancy('No warnings in this group.');
+  await Reply.text(sock, from, m, `⚠️ ${fancy('WARN LIST')}\n\n${list}`);
+  await Reply.react(sock, from, m, "⚠️");
 }
 },
 {
-name: "delwarn", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0]; if(!target) return m.reply("Tag user");
-  getDB().warnings[target]=0; m.reply("✅ Warnings deleted");
+name: "resetwarn", alias: ["delwarn", "clearwarn"], category: "moderator", desc: "Clear warnings for a user",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  const target = getTarget(m);
+  if (!target) return await Reply.info(sock, from, m, `${fancy('Tag or reply to a user to reset warnings.')}`);
+  setWarnCount(target, from, 0);
+  await Reply.success(sock, from, m, `${fancy('Warnings cleared for')} @${target.split('@')[0]}`);
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "clearwarn", alias: ["clearwarns"], category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  getDB().warnings={}; m.reply("✅ All warnings cleared");
+name: "mute", category: "moderator", desc: "Mute group - only admins can send",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  try { await sock.groupSettingUpdate(from, "announcement"); await Reply.success(sock, from, m, `🔒 ${fancy('Group muted - only admins can send messages.')}`); } catch { await Reply.error(sock, from, m, fancy('Failed to mute group.')); }
+  await Reply.react(sock, from, m, "🔒");
 }
 },
 {
-name: "resetwarn", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0]; if(target) getDB().warnings[target]=0; else getDB().warnings={}; m.reply("✅ Reset done");
+name: "unmute", category: "moderator", desc: "Unmute group",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  try { await sock.groupSettingUpdate(from, "not_announcement"); await Reply.success(sock, from, m, `🔓 ${fancy('Group unmuted.')}`); } catch { await Reply.error(sock, from, m, fancy('Failed to unmute group.')); }
+  await Reply.react(sock, from, m, "🔓");
 }
 },
 {
-name: "warnlist", category: "moderator", async execute(m,{sock,from}){
-  const db = getDB();
-  const list = Object.entries(db.warnings||{}).map(([id,c])=>`• @${id.split('@')[0]}: ${c} warns`).join('\n') || "No warns";
-  await sock.sendMessage(from,{text:`*WARN LIST*\n\n${list}`, mentions:Object.keys(db.warnings||{})},{quoted:m});
+name: "disappear", alias: ["dismode", "ephemeral"], category: "moderator", desc: "Set disappearing messages",
+async execute(m, { sock, from, sender, args }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  const map = { 'off': 0, '0': 0, '1d': 86400, '7d': 604800, '90d': 7776000, '1day': 86400, '7days': 604800 };
+  const raw = String(args[0] || '').toLowerCase();
+  const timer = map[raw] !== undefined ? map[raw] : parseInt(raw);
+  if (isNaN(timer) || ![0, 86400, 604800, 7776000].includes(timer)) {
+    return await Reply.info(sock, from, m, `${fancy('Usage')}: .disappear off / 1d / 7d / 90d`);
+  }
+  try {
+    await sock.groupToggleEphemeral(from, timer);
+    await Reply.success(sock, from, m, `${fancy('Disappearing messages set to')}: ${timer === 0 ? fancy('Off') : raw}`);
+  } catch { await Reply.error(sock, from, m, fancy('Failed to set disappearing messages.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "setwarn", category: "moderator", async execute(m,{sock,from,sender,args}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  let target = m.mentionedJid[0]; if(!target) return m.reply("Tag user + count");
-  getDB().warnings[target]=parseInt(args[1])||0; m.reply(`✅ Set warn to ${args[1]}`);
-}
-},
-{
-name: "mute", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  await sock.groupSettingUpdate(from,"announcement"); m.reply("🔒 Group muted - only admins can send");
-}
-},
-{
-name: "unmute", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  await sock.groupSettingUpdate(from,"not_announcement"); m.reply("🔓 Group unmuted");
-}
-},
-
-// 31-40 TAG & REQUESTS
-{
-name: "tagall2", alias: ["tagall"], category: "moderator", async execute(m,{sock,from,sender,args}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
+name: "tagall", alias: ["tagall2", "everyone"], category: "moderator", desc: "Tag all members",
+async execute(m, { sock, from, sender, args }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
   const metadata = await sock.groupMetadata(from);
-  const mentions = metadata.participants.map(p=>p.id);
-  await sock.sendMessage(from,{text:`*${args.join(' ')||'TAG ALL'}*\n${mentions.map(id=>`@${id.split('@')[0]}`).join(' ')}`, mentions},{quoted:m});
+  const mentions = metadata.participants.map(p => p.id);
+  await sock.sendMessage(from, { text: `${args.join(' ') || fancy('Attention everyone')}\n${mentions.map(id => `@${id.split('@')[0]}`).join(' ')}`, mentions }, { quoted: m });
+  await Reply.react(sock, from, m, "📣");
 }
 },
 {
-name: "tagadmin2", alias: ["tagadmin"], category: "moderator", async execute(m,{sock,from}){
+name: "tagadmin", alias: ["tagadmin2"], category: "moderator", desc: "Tag admins only",
+async execute(m, { sock, from }) {
+  if (!m.isGroup) return await Reply.error(sock, from, m, fancy('Group only.'));
   const metadata = await sock.groupMetadata(from);
-  const admins = metadata.participants.filter(p=>p.admin).map(p=>p.id);
-  await sock.sendMessage(from,{text:`*Admins (${admins.length})*`, mentions:admins},{quoted:m});
+  const admins = metadata.participants.filter(p => p.admin).map(p => p.id);
+  if (!admins.length) return await Reply.info(sock, from, m, fancy('No admins.'));
+  await sock.sendMessage(from, { text: `${fancy('Admins')} (${admins.length})\n${admins.map(id => `@${id.split('@')[0]}`).join(' ')}`, mentions: admins }, { quoted: m });
+  await Reply.react(sock, from, m, "👑");
 }
 },
 {
-name: "hidetag2", alias: ["hidetag"], category: "moderator", async execute(m,{sock,from,sender,args}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
+name: "hidetag", alias: ["hidetag2"], category: "moderator", desc: "Tag all without showing mentions",
+async execute(m, { sock, from, sender, args }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
   const metadata = await sock.groupMetadata(from);
-  const mentions = metadata.participants.map(p=>p.id);
-  await sock.sendMessage(from,{text:args.join(' ')||"Hidetag", mentions},{quoted:m});
+  const mentions = metadata.participants.map(p => p.id);
+  await sock.sendMessage(from, { text: args.join(' ') || fancy('Attention'), mentions }, { quoted: m });
+  await Reply.react(sock, from, m, "📣");
 }
 },
 {
-name: "everyone", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const metadata = await sock.groupMetadata(from);
-  await sock.sendMessage(from,{text:"@everyone", mentions:metadata.participants.map(p=>p.id)},{quoted:m});
+name: "approve", alias: ["approve2"], category: "moderator", desc: "Approve all pending join requests",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  try {
+    const requests = await sock.groupRequestParticipantsList(from);
+    if (!requests.length) return await Reply.info(sock, from, m, fancy('No pending requests.'));
+    for (const r of requests) await sock.groupRequestParticipantsUpdate(from, [r.jid], "approve").catch(() => {});
+    await Reply.success(sock, from, m, `${fancy('Approved')} ${requests.length} ${fancy('requests.')}`);
+  } catch { await Reply.error(sock, from, m, fancy('Failed to approve requests.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "staffonly", category: "moderator", async execute(m,{sock,from,args,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  setGroupSetting(from,'staffonly',args[0]=='on'); m.reply(`Staff only ${args[0]}`);
+name: "reject", alias: ["reject2"], category: "moderator", desc: "Reject all pending join requests",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  try {
+    const requests = await sock.groupRequestParticipantsList(from);
+    if (!requests.length) return await Reply.info(sock, from, m, fancy('No pending requests.'));
+    for (const r of requests) await sock.groupRequestParticipantsUpdate(from, [r.jid], "reject").catch(() => {});
+    await Reply.success(sock, from, m, `${fancy('Rejected')} ${requests.length} ${fancy('requests.')}`);
+  } catch { await Reply.error(sock, from, m, fancy('Failed to reject requests.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "modonly", category: "moderator", async execute(m,{sock,from,args,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  setGroupSetting(from,'modonly',args[0]=='on'); m.reply(`Mod only ${args[0]}`);
+name: "requests", alias: ["requests2", "pending"], category: "moderator", desc: "List pending join requests",
+async execute(m, { sock, from }) {
+  if (!m.isGroup) return await Reply.error(sock, from, m, fancy('Group only.'));
+  try {
+    const requests = await sock.groupRequestParticipantsList(from);
+    if (!requests.length) return await Reply.info(sock, from, m, fancy('No pending requests.'));
+    await Reply.text(sock, from, m, `${fancy('PENDING')}: ${requests.length}\n${requests.map(r => `• @${r.jid.split('@')[0]}`).join('\n')}`);
+  } catch { await Reply.error(sock, from, m, fancy('Failed to fetch requests.')); }
+  await Reply.react(sock, from, m, "📋");
 }
 },
 {
-name: "approve2", alias: ["approve"], category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const requests = await sock.groupRequestParticipantsList(from);
-  for(let r of requests) await sock.groupRequestParticipantsUpdate(from,[r.jid],"approve"); 
-  m.reply(`✅ Approved ${requests.length} requests`);
+name: "revoke", alias: ["revoke2"], category: "moderator", desc: "Revoke group invite link",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  try { await sock.groupRevokeInvite(from); await Reply.success(sock, from, m, fancy('Invite link revoked.')); } catch { await Reply.error(sock, from, m, fancy('Failed to revoke invite.')); }
+  await Reply.react(sock, from, m, "✅");
 }
 },
 {
-name: "reject2", alias: ["reject"], category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const requests = await sock.groupRequestParticipantsList(from);
-  for(let r of requests) await sock.groupRequestParticipantsUpdate(from,[r.jid],"reject"); 
-  m.reply(`✅ Rejected ${requests.length}`);
+name: "link", alias: ["link2", "grouplink"], category: "moderator", desc: "Get group invite link",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  try { const code = await sock.groupInviteCode(from); await Reply.text(sock, from, m, `🔗 ${fancy('Group Link')}:\nhttps://chat.whatsapp.com/${code}`); } catch { await Reply.error(sock, from, m, fancy('Failed to get invite link.')); }
+  await Reply.react(sock, from, m, "🔗");
 }
 },
 {
-name: "requests2", alias: ["requests"], category: "moderator", async execute(m,{sock,from}){
-  const requests = await sock.groupRequestParticipantsList(from);
-  m.reply(`*PENDING: ${requests.length}*\n${requests.map(r=>`• ${r.jid.split('@')[0]}`).join('\n')}`);
-}
-},
-{
-name: "pending", category: "moderator", async execute(m,{sock,from}){
-  const requests = await sock.groupRequestParticipantsList(from);
-  m.reply(`Pending: ${requests.length}`);
-}
-},
-
-// 41-50 EXTRA MOD
-{
-name: "invite", category: "moderator", async execute(m,{sock,from,sender,args}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  if(!args[0]) return m.reply("Number?");
-  await sock.groupParticipantsUpdate(from,[args[0].replace(/[^0-9]/g,'')+'@s.whatsapp.net'],"add"); m.reply("✅ Invited");
-}
-},
-{
-name: "revoke2", alias: ["revoke"], category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  await sock.groupRevokeInvite(from); m.reply("✅ Invite revoked");
-}
-},
-{
-name: "link2", alias: ["link"], category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const code = await sock.groupInviteCode(from); m.reply(`https://chat.whatsapp.com/${code}`);
-}
-},
-{
-name: "setlink", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  await sock.groupRevokeInvite(from); const code = await sock.groupInviteCode(from); m.reply(`✅ New link: https://chat.whatsapp.com/${code}`);
-}
-},
-{
-name: "anons", category: "moderator", async execute(m,{sock,from}){ m.reply("✅ Anonymous mode active"); }
-},
-{
-name: "delete", alias: ["del"], category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  if(!m.quoted) return m.reply("Reply message to delete");
-  await sock.sendMessage(from,{delete: m.quoted.key}); 
-}
-},
-{
-name: "pin", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  if(!m.quoted) return m.reply("Reply to pin"); 
-  await sock.groupUpdateMessage(from, m.quoted.key, { pin: true }); m.reply("📌 Pinned");
-}
-},
-{
-name: "unpin", category: "moderator", async execute(m,{sock,from,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  if(!m.quoted) return m.reply("Reply to unpin"); 
-  await sock.groupUpdateMessage(from, m.quoted.key, { pin: false }); m.reply("📌 Unpinned");
-}
-},
-{
-name: "slowmode", category: "moderator", async execute(m,{sock,from,args,sender}){
-  if(!await isAdmin(sock,from,sender)) return checkAdminMsg(m);
-  const sec = parseInt(args[0])||0; 
-  m.reply(`⏳ Slowmode set to ${sec}s (handled by anti-spam)`);
+name: "delete", alias: ["del"], category: "moderator", desc: "Delete replied message",
+async execute(m, { sock, from, sender }) {
+  if (!await checkAdmin(m, sock, from, sender)) return;
+  if (!m.quoted) return await Reply.info(sock, from, m, fancy('Reply to a message to delete it.'));
+  try {
+    const ctx = m.message?.extendedTextMessage?.contextInfo;
+    if (!ctx?.stanzaId) return await Reply.error(sock, from, m, fancy('Cannot delete this message.'));
+    await sock.sendMessage(from, { delete: { remoteJid: from, fromMe: false, id: ctx.stanzaId, participant: ctx.participant } });
+    await Reply.react(sock, from, m, "✅");
+  } catch { await Reply.error(sock, from, m, fancy('Failed to delete message.')); }
 }
 },
 ];
