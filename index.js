@@ -1,6 +1,7 @@
 /**
  * ZENITH-XMD • ECLIPSE PRIME • 2026
  * Entry - Real DB + Real Multi-Session + Real Anti Wiring
+ * URL LINK MODE - No PHONE_NUMBERS needed
  */
 require('dotenv').config();
 
@@ -79,8 +80,6 @@ function getSessionNumbers() {
       if (folders.length > 0) return [...new Set(folders)];
     }
   } catch {}
-
-  // FIXED: No fallback to ownerNumber. Owner is NOT a session.
   return [];
 }
 
@@ -94,10 +93,15 @@ console.log(chalk.cyan.bold(`
 ╰━━━━━━━━━━━━━━━━━━━━━━━━━━╯
 `));
 console.log(chalk.green(`🚀 Starting ${config.botName}...`));
-console.log(chalk.yellow(`📱 Sessions to start: ${SESSION_NUMBERS.length} - ${SESSION_NUMBERS.join(", ") || "none"}`));
-console.log(chalk.yellow(`🌐 Port: ${config.PORT}`));
+console.log(chalk.yellow(`📱 Sessions to start: ${SESSION_NUMBERS.length} - ${SESSION_NUMBERS.join(", ") || "none - URL LINK MODE"}`));
 
 async function startOneSession(num) {
+  num = cleanNum(num);
+  if (!num) return;
+  if (global.socks && global.socks.has(num)) {
+    console.log(chalk.yellow(`Already running session ${num}`));
+    return;
+  }
   const sessionFolder = typeof config.getSessionFolderFor === "function"
     ? config.getSessionFolderFor(num)
     : path.join(config.sessionFolder || "auth", num);
@@ -119,13 +123,50 @@ async function startOneSession(num) {
 
 async function startAllSessions() {
   if (SESSION_NUMBERS.length === 0) {
-    // FIXED: Do NOT start ownerNumber as session
-    console.log(chalk.yellow(`⚠️ No session numbers found. Set PHONE_NUMBERS=234...,234... Waiting...`));
+    console.log(chalk.yellow(`⚠️ No session numbers - Waiting for URL link...`));
     return;
   }
   for (const num of SESSION_NUMBERS) {
     await startOneSession(num);
   }
+}
+
+// ===== WEB SERVER - URL LINK MODE =====
+// This is the ONLY server. It stops connection.js from trying to start another one on same port.
+try {
+  const express = require('express');
+  const _app = express();
+  _app.use(express.json());
+  _app.use(express.static(path.join(__dirname, 'public')));
+  _app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public/index.html')));
+  _app.get('/health', (req, res) => res.send('LIVE'));
+  _app.get('/api/status', (req, res) => res.json({ botName: config.botName, status: global.connectionStatus || 'WAITING FOR LINK', isConnected: global.isConnected || false, pairingCode: global.pairingCode || null, sessions: global.socks ? Array.from(global.socks.keys()) : [] }));
+
+  // URL LINK: User types number on website -> this starts that person's session
+  // That person becomes owner of that session automatically
+  _app.post('/api/pair', async (req, res) => {
+    try {
+      const phone = cleanNum(req.body.phone || req.body.number);
+      if (!phone || phone.length < 10) return res.json({ success: false, message: 'Enter valid number' });
+      if (global.socks && global.socks.has(phone) && global.isConnected) return res.json({ success: false, message: 'Already linked!' });
+      console.log(chalk.yellow(`🔗 URL LINK request for ${phone}`));
+      await startOneSession(phone);
+      // Wait a bit for pairing code to generate
+      setTimeout(() => {
+        res.json({ success: true, code: global.pairingCode, status: global.connectionStatus, message: 'Session started, check code' });
+      }, 4000);
+    } catch (e) {
+      res.json({ success: false, message: e.message });
+    }
+  });
+
+  _app.get('/pair', (req, res) => res.json({ code: global.pairingCode, status: global.connectionStatus }));
+
+  const _PORT = process.env.PORT || config.PORT || 10000;
+  _app.listen(_PORT, '0.0.0.0', () => console.log(chalk.cyan(`🌐 Dashboard ${_PORT} - URL LINK MODE ready`)));
+  global.appStarted = true; // Tell connection.js: don't start another server
+} catch (e) {
+  console.log('Web server fail:', e.message);
 }
 
 startAllSessions().catch(err => {
