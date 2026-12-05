@@ -1,117 +1,139 @@
-// plugins/vv.js - VV / VIEW ONCE - FIXED for connection.js loader
-// Usage: Reply to a View Once message with .vv
-const { downloadMediaMessage } = require('@whiskeysockets/baileys');
+// ZENITH-XMD • ECLIPSE PRIME • VV - Real ViewOnce Saver
+const { downloadMediaMessage, downloadContentFromMessage } = require('@whiskeysockets/baileys');
 const pino = require('pino');
+const { fancy } = require('../lib/fancy');
+const Reply = require('../lib/reply');
+const settings = require('../settings');
 
-function unwrap(msg){
-  if(!msg) return null;
-  if(msg.ephemeralMessage) return unwrap(msg.ephemeralMessage.message);
-  if(msg.viewOnceMessage) return msg.viewOnceMessage.message;
-  if(msg.viewOnceMessageV2) return msg.viewOnceMessageV2.message;
-  if(msg.viewOnceMessageV2Extension) return msg.viewOnceMessageV2Extension.message;
-  return msg;
-}
-
-function getVV(m){
-  // 1. Quoted first - connection.js already built m.quoted
-  let ctx = m.message?.extendedTextMessage?.contextInfo;
-  let quoted = ctx?.quotedMessage;
-  if(quoted){
-    let inner = unwrap(quoted);
-    if(inner && (inner.imageMessage || inner.videoMessage || inner.audioMessage)){
-      return { msg: inner, type: Object.keys(inner)[0] };
+// Get VV info WITHOUT stripping wrapper - wrapper is needed for download
+function getVV(m) {
+  const ctx = m.message?.extendedTextMessage?.contextInfo;
+  const quoted = ctx?.quotedMessage;
+  if (quoted) {
+    // quoted is like { viewOnceMessageV2: { message: { imageMessage } } }
+    const wrapper = quoted.viewOnceMessage || quoted.viewOnceMessageV2 || quoted.viewOnceMessageV2Extension;
+    if (wrapper) {
+      const inner = wrapper.message || wrapper;
+      const type = Object.keys(inner)[0];
+      if (type === 'imageMessage' || type === 'videoMessage' || type === 'audioMessage') {
+        return { wrapper: quoted, inner, type, caption: inner[type]?.caption || "" };
+      }
     }
-    if(quoted?.imageMessage?.viewOnce || quoted?.videoMessage?.viewOnce || quoted?.audioMessage?.viewOnce){
-      return { msg: quoted, type: Object.keys(quoted)[0] };
+    // Direct VV without wrapper - imageMessage with viewOnce: true
+    const directType = Object.keys(quoted)[0];
+    if (quoted[directType]?.viewOnce) {
+      return { wrapper: quoted, inner: quoted, type: directType, caption: quoted[directType]?.caption || "" };
     }
   }
-  // 2. m.quoted from connection.js
-  if(m.quoted){
-    let inner = unwrap(m.quoted.message);
-    if(inner && (inner.imageMessage || inner.videoMessage || inner.audioMessage)){
-      return { msg: inner, type: Object.keys(inner)[0] };
+  // Current message is VV itself
+  const curWrapper = m.message?.viewOnceMessage || m.message?.viewOnceMessageV2 || m.message?.viewOnceMessageV2Extension;
+  if (curWrapper) {
+    const inner = curWrapper.message || curWrapper;
+    const type = Object.keys(inner)[0];
+    if (type === 'imageMessage' || type === 'videoMessage' || type === 'audioMessage') {
+      return { wrapper: m.message, inner, type, caption: inner[type]?.caption || "", isCurrent: true };
     }
-  }
-  // 3. Current msg is VV
-  let cur = unwrap(m.message);
-  if(cur && (cur.imageMessage || cur.videoMessage || cur.audioMessage) && (m.message?.viewOnceMessage || m.message?.viewOnceMessageV2 || m.message?.viewOnceMessageV2Extension)){
-    return { msg: cur, type: Object.keys(cur)[0] };
   }
   return null;
 }
 
-async function downloadVV(m, sock, from){
-  // ✅ BEST: use m.quoted.download() from connection.js - e already get correct key
-  if(m.quoted && typeof m.quoted.download === 'function'){
-    try{
+async function downloadVV(m, sock, from, vv) {
+  const logger = pino({ level: "silent" });
+  const opts = { logger, reuploadRequest: sock.updateMediaMessage };
+
+  // Method 1: m.quoted.download() from connection.js - works if connection.js is fixed
+  if (m.quoted && typeof m.quoted.download === 'function' && !vv.isCurrent) {
+    try {
       const buf = await m.quoted.download();
-      if(buf && buf.length > 0) return buf;
-    }catch(e){ console.log('VV quoted download fail:', e.message); }
+      if (buf && buf.length > 0) return buf;
+    } catch (e) { console.log('VV method 1 fail:', e.message); }
   }
-  // Fallback: build fake message with quoted key
-  try{
+
+  // Method 2: Fake message with FULL quoted wrapper - DO NOT unwrap
+  try {
     const ctx = m.message?.extendedTextMessage?.contextInfo;
-    if(ctx?.quotedMessage){
-      const fake = { key: { remoteJid: from, id: ctx.stanzaId, participant: ctx.participant, fromMe: false }, message: ctx.quotedMessage };
-      const buf = await downloadMediaMessage(fake, 'buffer', {}, { logger: pino({level:"silent"}), reuploadRequest: sock.updateMediaMessage });
-      if(buf) return buf;
+    if (ctx?.quotedMessage) {
+      const fake = {
+        key: { remoteJid: from, id: ctx.stanzaId, participant: ctx.participant, fromMe: false },
+        message: ctx.quotedMessage // Keep full wrapper here
+      };
+      const buf = await downloadMediaMessage(fake, 'buffer', {}, opts);
+      if (buf && buf.length > 0) return buf;
     }
-  }catch(e){ console.log('VV fallback download fail:', e.message); }
+  } catch (e) { console.log('VV method 2 fail:', e.message); }
+
+  // Method 3: Direct content stream from inner media - last resort
+  try {
+    const media = vv.inner[vv.type];
+    if (media) {
+      const stream = await downloadContentFromMessage(media, vv.type === 'videoMessage' ? 'video' : vv.type === 'audioMessage' ? 'audio' : 'image');
+      let buf = Buffer.from([]);
+      for await (const chunk of stream) buf = Buffer.concat([buf, chunk]);
+      if (buf.length > 0) return buf;
+    }
+  } catch (e) { console.log('VV method 3 fail:', e.message); }
+
   return null;
 }
 
-async function sendVV(m, { sock, from }, onlyType = null){
-  let vv = getVV(m);
-  if(!vv) return m.reply('👁️ *Reply to a View Once message first!*\n\nUsage: Reply to VV photo/video with .vv\n\n©️ Zenith tech');
-  let buf = await downloadVV(m, sock, from);
-  if(!buf) return m.reply('❌ Failed to download VV. Try again, or sender don open am already.');
-  let type = vv.type;
-  if(onlyType && !type.includes(onlyType)) return m.reply(`This VV is ${type}, not ${onlyType}. Use .vv for all.`);
-  let caption = `✅ *VIEW ONCE SAVED*\nType: ${type}\n\n©️ Zenith bypasser view once`;
-  if(type === 'imageMessage') return sock.sendMessage(from, { image: buf, caption }, { quoted: m });
-  if(type === 'videoMessage') return sock.sendMessage(from, { video: buf, caption }, { quoted: m });
-  if(type === 'audioMessage') return sock.sendMessage(from, { audio: buf, mimetype: 'audio/mp4', ptt: true }, { quoted: m });
-  return sock.sendMessage(from, { text: caption + '\nSaved but unknown type' }, { quoted: m });
+async function sendVV(m, { sock, from }, onlyType = null) {
+  const vv = getVV(m);
+  if (!vv) {
+    await Reply.react(sock, from, m, "❌");
+    return await Reply.error(sock, from, m, `${fancy('Reply to a View Once message first.')}\n${fancy('Usage')}: ${fancy('Reply to VV photo/video with')} .vv`);
+  }
+  if (onlyType && !vv.type.includes(onlyType)) {
+    return await Reply.error(sock, from, m, `${fancy('This View Once is')} ${vv.type}, ${fancy('not')} ${onlyType}. ${fancy('Use')} .vv ${fancy('for all types.')}`);
+  }
+
+  await Reply.react(sock, from, m, "👁️");
+  const buf = await downloadVV(m, sock, from, vv);
+  if (!buf) {
+    await Reply.react(sock, from, m, "❌");
+    return await Reply.error(sock, from, m, `${fancy('Failed to download View Once.')}\n${fancy('Possible reasons:')}\n• ${fancy('Sender already opened it')}\n• ${fancy('Media expired on WhatsApp server')}\n• ${fancy('Bot was not in chat when it was sent')}`);
+  }
+
+  const caption = `✅ ${fancy('VIEW ONCE SAVED')}\n${fancy('Type')}: ${vv.type}\n${vv.caption ? `${fancy('Caption')}: ${vv.caption}` : ''}`;
+  try {
+    if (vv.type === 'imageMessage') await sock.sendMessage(from, { image: buf, caption }, { quoted: m });
+    else if (vv.type === 'videoMessage') await sock.sendMessage(from, { video: buf, caption }, { quoted: m });
+    else if (vv.type === 'audioMessage') await sock.sendMessage(from, { audio: buf, mimetype: 'audio/mp4', ptt: true }, { quoted: m });
+    await Reply.react(sock, from, m, "✅");
+  } catch { await Reply.error(sock, from, m, fancy('Failed to send View Once media.')); }
 }
 
 module.exports = [
 {
-  name: 'vv', alias: ['viewonce', 'saveview', 'readview'], category: 'vv',
+  name: 'vv', alias: ['viewonce', 'saveview'], category: 'vv', desc: 'Save ViewOnce - reply to VV',
   execute: async (m, ctx) => { return sendVV(m, ctx); }
 },
 {
-  name: 'vvimage', alias: [], category: 'vv',
+  name: 'vvimage', category: 'vv', desc: 'Save VV photo only',
   execute: async (m, ctx) => { return sendVV(m, ctx, 'image'); }
 },
 {
-  name: 'vvvideo', alias: [], category: 'vv',
+  name: 'vvvideo', category: 'vv', desc: 'Save VV video only',
   execute: async (m, ctx) => { return sendVV(m, ctx, 'video'); }
 },
 {
-  name: 'vvaudio', alias: [], category: 'vv',
+  name: 'vvaudio', category: 'vv', desc: 'Save VV audio only',
   execute: async (m, ctx) => { return sendVV(m, ctx, 'audio'); }
 },
 {
-  name: 'vvinfo', alias: [], category: 'vv',
-  execute: async (m) => {
-    let vv = getVV(m);
-    if(!vv) return m.reply('👁️ Reply to a VV message to see info');
-    let type = vv.type;
-    let inner = vv.msg[type];
-    return m.reply(`👁️ *VV INFO*\n\nType: ${type}\nCaption: ${inner.caption || 'No caption'}\nView Once: ${inner.viewOnce ? 'Yes' : 'No'}\nMimetype: ${inner.mimetype || 'unknown'}\n\nUse .vv to save am`);
+  name: 'vvinfo', category: 'vv', desc: 'Show VV info',
+  execute: async (m, { sock, from }) => {
+    const vv = getVV(m);
+    if (!vv) return await Reply.error(sock, from, m, fancy('Reply to a View Once message to see info.'));
+    await Reply.text(sock, from, m, `👁️ ${fancy('VIEW ONCE INFO')}\n\n${fancy('Type')}: ${vv.type}\n${fancy('Caption')}: ${vv.caption || fancy('No caption')}\n${fancy('Mimetype')}: ${vv.inner[vv.type]?.mimetype || fancy('Unknown')}\n\n${fancy('Use')} .vv ${fancy('to save it.')}`);
+    await Reply.react(sock, from, m, "👁️");
   }
 },
 {
-  name: 'vvstatus', alias: [], category: 'vv',
-  execute: async (m) => {
-    return m.reply(`👁️ *VV STATUS*\n\nVV saver is ACTIVE ✅\n\nHow to use:\n1. Someone send you View Once\n2. Reply am with .vv\n3. Bot go send am back as normal photo/video\n\nNo need open am before - if you open am, e go disappear!`);
-  }
-},
-{
-  name: 'vvhelp', alias: [], category: 'vv',
-  execute: async (m, { prefix }) => {
+  name: 'vvhelp', alias: ['vvstatus'], category: 'vv', desc: 'VV help',
+  execute: async (m, { sock, from, prefix }) => {
     const p = prefix || '.';
-    return m.reply(`👁️ *VV HELP - VIEW ONCE SAVER*\n\n${p}vv - Save any VV (photo/video/audio)\n${p}vvimage - Save VV photo only\n${p}vvvideo - Save VV video only\n${p}vvaudio - Save VV audio only\n${p}vvinfo - See VV info\n${p}vvstatus - Check if VV active\n\n*IMPORTANT:*\n• Reply to VV message, no open am\n• If you open am before, e go disappear\n• Bot must be in same chat\n\n©️ created by Simon tech inc`);
+    await Reply.text(sock, from, m, `👁️ ${fancy('VIEW ONCE SAVER')}\n\n${p}vv - ${fancy('Save any View Once')}\n${p}vvimage - ${fancy('Save photo only')}\n${p}vvvideo - ${fancy('Save video only')}\n${p}vvaudio - ${fancy('Save audio only')}\n${p}vvinfo - ${fancy('Show View Once info')}\n\n${fancy('IMPORTANT')}:\n• ${fancy('Reply to the View Once message, do not open it first')}\n• ${fancy('If you open it first, it will disappear')}\n• ${fancy('Bot must be in the same chat')}`);
+    await Reply.react(sock, from, m, "👁️");
   }
 },
 ];
