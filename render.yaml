@@ -6,6 +6,10 @@ services:
     region: singapore
     buildCommand: npm install
     startCommand: npm start
+    disk:
+      name: zenith-sessions
+      mountPath: /opt/render/project/src/auth
+      sizeGB: 1
     envVars:
             - key: NODE_VERSION
         value: 18.20.0
@@ -17,3 +21,5 @@ services:
         value: 10000
             - key: PREFIX
         value: .
+            - key: SESSION_FOLDER
+        value: auth
